@@ -92,6 +92,7 @@ public class MySqlStorageProvider implements StorageProvider {
         // Validamos la conexion de inmediato para no arrancar con un backend roto
         try (Connection connection = dataSource.getConnection()) {
             createSchema(connection);
+            addPlayerNameColumnIfMissing(connection);
         }
     }
 
@@ -100,6 +101,7 @@ public class MySqlStorageProvider implements StorageProvider {
             statement.executeUpdate(
                     "CREATE TABLE IF NOT EXISTS `" + prefix + "players` (" +
                             "`uuid` CHAR(36) NOT NULL," +
+                            "`player_name` VARCHAR(16) NULL," +
                             "`extra_data` MEDIUMTEXT NULL," +
                             "`updated_at` BIGINT NOT NULL," +
                             "PRIMARY KEY (`uuid`)" +
@@ -143,6 +145,26 @@ public class MySqlStorageProvider implements StorageProvider {
         }
     }
 
+    /**
+     * Anade player_name a instalaciones creadas con una version anterior del plugin.
+     * MySQL no admite "ADD COLUMN IF NOT EXISTS", asi que consultamos el esquema primero.
+     */
+    private void addPlayerNameColumnIfMissing(Connection connection) throws SQLException {
+        try (PreparedStatement ps = connection.prepareStatement(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS " +
+                        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'player_name'")) {
+            ps.setString(1, prefix + "players");
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next() && rs.getInt(1) > 0) return;
+            }
+        }
+
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE `" + prefix + "players` ADD COLUMN `player_name` VARCHAR(16) NULL");
+            plugin.getLogger().info("Columna player_name anadida a la tabla " + prefix + "players.");
+        }
+    }
+
     @Override
     public void shutdown() {
         if (dataSource != null && !dataSource.isClosed()) {
@@ -159,11 +181,12 @@ public class MySqlStorageProvider implements StorageProvider {
         try (Connection connection = dataSource.getConnection()) {
 
             try (PreparedStatement ps = connection.prepareStatement(
-                    "SELECT `extra_data` FROM `" + prefix + "players` WHERE `uuid` = ?")) {
+                    "SELECT `player_name`,`extra_data` FROM `" + prefix + "players` WHERE `uuid` = ?")) {
                 ps.setString(1, id);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         exists = true;
+                        record.setPlayerName(rs.getString("player_name"));
                         record.setExtraData(rs.getString("extra_data"));
                     }
                 }
@@ -234,11 +257,13 @@ public class MySqlStorageProvider implements StorageProvider {
 
             try {
                 try (PreparedStatement ps = connection.prepareStatement(
-                        "INSERT INTO `" + prefix + "players` (`uuid`,`extra_data`,`updated_at`) VALUES (?,?,?) " +
-                                "ON DUPLICATE KEY UPDATE `extra_data` = VALUES(`extra_data`), `updated_at` = VALUES(`updated_at`)")) {
+                        "INSERT INTO `" + prefix + "players` (`uuid`,`player_name`,`extra_data`,`updated_at`) VALUES (?,?,?,?) " +
+                                "ON DUPLICATE KEY UPDATE `player_name` = COALESCE(VALUES(`player_name`), `player_name`), " +
+                                "`extra_data` = VALUES(`extra_data`), `updated_at` = VALUES(`updated_at`)")) {
                     ps.setString(1, id);
-                    ps.setString(2, record.getExtraData());
-                    ps.setLong(3, System.currentTimeMillis());
+                    ps.setString(2, record.getPlayerName());
+                    ps.setString(3, record.getExtraData());
+                    ps.setLong(4, System.currentTimeMillis());
                     ps.executeUpdate();
                 }
 
@@ -339,6 +364,33 @@ public class MySqlStorageProvider implements StorageProvider {
             ps.setString(1, id);
             ps.executeUpdate();
         }
+    }
+
+    @Override
+    public List<PlayerSummary> listPlayerSummaries() throws SQLException {
+        List<PlayerSummary> summaries = new ArrayList<>();
+
+        // UNA sola consulta para todo el panel: uuid, nombre y numero de hogares.
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement ps = connection.prepareStatement(
+                     "SELECT p.`uuid`, p.`player_name`, COUNT(h.`id`) AS `total` " +
+                             "FROM `" + prefix + "players` p " +
+                             "LEFT JOIN `" + prefix + "homes` h ON h.`owner_uuid` = p.`uuid` " +
+                             "GROUP BY p.`uuid`, p.`player_name`");
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+                try {
+                    summaries.add(new PlayerSummary(
+                            UUID.fromString(rs.getString("uuid")),
+                            rs.getString("player_name"),
+                            rs.getInt("total")));
+                } catch (IllegalArgumentException ignored) {
+                    // Fila con un UUID corrupto: la ignoramos en lugar de tumbar el panel.
+                }
+            }
+        }
+        return summaries;
     }
 
     @Override

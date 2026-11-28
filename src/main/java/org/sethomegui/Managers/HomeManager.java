@@ -43,6 +43,14 @@ public class HomeManager {
         YamlDocument config = getPlayerFile(uuid);
         if (config == null) return;
 
+        // 0. Guardamos el nombre del jugador junto a sus datos.
+        //    Es gratis (está conectado) y evita que el panel de administración tenga que
+        //    resolverlo luego jugador por jugador contra la caché de perfiles o Mojang.
+        org.bukkit.entity.Player online = org.bukkit.Bukkit.getPlayer(uuid);
+        if (online != null) {
+            config.set("player-name", online.getName());
+        }
+
         // 1. Obtener o crear la lista de indexación "homes"
         List<String> homeList = config.getStringList("homes");
         if (homeList == null) {

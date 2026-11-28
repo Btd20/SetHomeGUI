@@ -177,6 +177,31 @@ public class Utils {
      * base por defecto para evitar saturar las conexiones de Mojang (Error 429).
      */
     public static ItemStack getPlayerHead(java.util.UUID uuid) {
+        return getPlayerHead(uuid, null);
+    }
+
+    /**
+     * Construye la cabeza de un jugador reutilizando un nombre que ya conocemos.
+     *
+     * Cuando se pasa el nombre, NO se llama a hasPlayedBefore() (que lee el archivo del
+     * jugador en disco) ni se resuelve el perfil, que es lo que bloqueaba el hilo principal
+     * al pintar el panel de administración.
+     *
+     * @param knownName nombre ya resuelto, o null para dejar que Bukkit lo averigüe.
+     */
+    public static ItemStack getPlayerHead(java.util.UUID uuid, String knownName) {
+        if (knownName != null && !knownName.isEmpty()) {
+            org.bukkit.inventory.ItemStack head = new org.bukkit.inventory.ItemStack(org.bukkit.Material.PLAYER_HEAD);
+            org.bukkit.inventory.meta.SkullMeta meta = (org.bukkit.inventory.meta.SkullMeta) head.getItemMeta();
+            if (meta != null) {
+                // Perfil construido en memoria: el servidor resolverá la textura por su cuenta
+                // y de forma asíncrona, sin detener el tick.
+                meta.setOwnerProfile(org.bukkit.Bukkit.createPlayerProfile(uuid, knownName));
+                head.setItemMeta(meta);
+            }
+            return head;
+        }
+
         org.bukkit.OfflinePlayer op = org.bukkit.Bukkit.getOfflinePlayer(uuid);
 
         // Si es un usuario desconocido importado, le metemos una skin fija por Base64 sin usar internet

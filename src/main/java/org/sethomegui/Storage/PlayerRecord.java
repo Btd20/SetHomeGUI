@@ -13,6 +13,9 @@ public class PlayerRecord {
     private List<HomeEntry> homes = new ArrayList<>();
     private List<String> friends = new ArrayList<>();
 
+    /** Nombre del jugador, guardado por nosotros para no depender de la API de Mojang. */
+    private String playerName;
+
     /**
      * YAML con las claves que el esquema no contempla. Actua de red de seguridad para que
      * ningun dato personalizado se pierda al pasar por una base de datos relacional.
@@ -34,6 +37,9 @@ public class PlayerRecord {
     public void setFriends(List<String> friends) {
         this.friends = friends == null ? new ArrayList<>() : friends;
     }
+
+    public String getPlayerName() { return playerName; }
+    public void setPlayerName(String playerName) { this.playerName = playerName; }
 
     public String getExtraData() { return extraData; }
     public void setExtraData(String extraData) { this.extraData = extraData; }

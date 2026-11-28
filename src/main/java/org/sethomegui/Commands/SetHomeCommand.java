@@ -128,8 +128,10 @@ public class SetHomeCommand implements CommandExecutor {
         Bukkit.getRegionScheduler().execute(plugin, player.getLocation(), () -> {
             plugin.getHomeManager().saveHome(player.getUniqueId(), homeName, player.getLocation());
 
-            // 🚀 ACTUALIZACIÓN DE LA CACHÉ EN CALIENTE (PREMIUM)
-            if (isNewRegistration && plugin.getAdminGUIManager() != null) {
+            // Actualización incremental de la caché del panel de administración.
+            // Se llama siempre: es un simple cambio en un mapa, así que el recuento
+            // de homes nunca se queda obsoleto.
+            if (plugin.getAdminGUIManager() != null) {
                 plugin.getAdminGUIManager().registerPlayerInCache(player);
             }
 

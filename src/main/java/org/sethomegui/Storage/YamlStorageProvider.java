@@ -8,8 +8,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -79,6 +81,21 @@ public class YamlStorageProvider implements StorageProvider {
         if (file.exists() && !file.delete()) {
             plugin.getLogger().warning("No se pudo eliminar el archivo de datos de " + uuid);
         }
+    }
+
+    @Override
+    public List<PlayerSummary> listPlayerSummaries() {
+        List<PlayerSummary> summaries = new ArrayList<>();
+        for (UUID uuid : listPlayers()) {
+            try {
+                PlayerRecord record = load(uuid);
+                if (record == null) continue;
+                summaries.add(new PlayerSummary(uuid, record.getPlayerName(), record.getHomes().size()));
+            } catch (IOException e) {
+                plugin.getLogger().warning("No se pudo leer el archivo de datos de " + uuid + ": " + e.getMessage());
+            }
+        }
+        return summaries;
     }
 
     @Override

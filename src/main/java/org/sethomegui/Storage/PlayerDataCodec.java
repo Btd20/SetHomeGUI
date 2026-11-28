@@ -27,6 +27,7 @@ public final class PlayerDataCodec {
     /** Claves de primer nivel que no describen un hogar. */
     private static final String KEY_HOMES = "homes";
     private static final String KEY_FRIENDS = "friends";
+    private static final String KEY_PLAYER_NAME = "player-name";
 
     private PlayerDataCodec() {
     }
@@ -76,6 +77,8 @@ public final class PlayerDataCodec {
         List<String> friends = document.getStringList(KEY_FRIENDS);
         record.setFriends(friends == null ? new ArrayList<>() : new ArrayList<>(friends));
 
+        record.setPlayerName(document.getString(KEY_PLAYER_NAME, null));
+
         record.setExtraData(extractExtraData(document, homeNames));
         return record;
     }
@@ -110,6 +113,10 @@ public final class PlayerDataCodec {
             if (!home.getAllowedFriends().isEmpty()) {
                 document.set(base + ".allowed-friends", new ArrayList<>(home.getAllowedFriends()));
             }
+        }
+
+        if (record.getPlayerName() != null && !record.getPlayerName().isEmpty()) {
+            document.set(KEY_PLAYER_NAME, record.getPlayerName());
         }
 
         document.set(KEY_HOMES, names);
@@ -149,6 +156,7 @@ public final class PlayerDataCodec {
 
         leftovers.remove(KEY_HOMES);
         leftovers.remove(KEY_FRIENDS);
+        leftovers.remove(KEY_PLAYER_NAME);
 
         // El nombre de un hogar puede contener puntos, en cuyo caso ocupa una rama anidada;
         // basta con descartar su primer segmento para no duplicarlo en extra-data.

@@ -140,6 +140,11 @@ public class ChatPromptListener implements Listener {
         Bukkit.getRegionScheduler().execute(plugin, player.getLocation(), () -> {
             plugin.getHomeManager().saveHome(uuid, homeName, player.getLocation());
 
+            // Actualizacion incremental de la cache del panel de administracion
+            if (plugin.getAdminGUIManager() != null) {
+                plugin.getAdminGUIManager().registerPlayerInCache(player);
+            }
+
             // Lógica de caché premium removida aquí para la versión normal
             String successMsg = plugin.getMainConfig().getString(basePath + "home-saved");
             successMsg = successMsg.replace("%name%", "&f" + homeName);

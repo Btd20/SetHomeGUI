@@ -5,7 +5,9 @@ import dev.dejvokep.boostedyaml.block.implementation.Section;
 import org.sethomegui.SetHomeGUI;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -200,6 +202,31 @@ public class StorageManager {
         cache.remove(uuid);
     }
 
+    /**
+     * Guarda el nombre del jugador junto a sus datos si ha cambiado o aun no existia.
+     *
+     * Solo escribe cuando hace falta, asi que un jugador recurrente no genera ninguna
+     * operacion de disco ni de base de datos al conectarse.
+     */
+    public void updatePlayerNameIfChanged(UUID uuid, String currentName) {
+        if (currentName == null || currentName.isEmpty()) return;
+
+        PlayerData data = get(uuid);
+        if (data == null) return;
+
+        // Solo nos interesan los jugadores que ya aparecen en el panel (tienen datos guardados)
+        if (data.getStringList("homes").isEmpty()) return;
+
+        if (currentName.equals(data.getString("player-name", null))) return;
+
+        try {
+            data.set("player-name", currentName);
+            data.save();
+        } catch (IOException e) {
+            plugin.getLogger().warning("No se pudo guardar el nombre de " + uuid + ": " + e.getMessage());
+        }
+    }
+
     // =====================================================================
     //  ESCRITURA
     // =====================================================================
@@ -278,6 +305,19 @@ public class StorageManager {
         } catch (Exception e) {
             plugin.getLogger().warning("No se pudo listar a los jugadores del backend: " + e.getMessage());
             return new LinkedHashSet<>();
+        }
+    }
+
+    /**
+     * Ficha de todos los jugadores para el panel de administracion, en una sola operacion.
+     * Pensado para llamarse de forma asincrona.
+     */
+    public List<PlayerSummary> listPlayerSummaries() {
+        try {
+            return provider.listPlayerSummaries();
+        } catch (Exception e) {
+            plugin.getLogger().warning("No se pudo listar las fichas de jugador del backend: " + e.getMessage());
+            return new ArrayList<>();
         }
     }
 

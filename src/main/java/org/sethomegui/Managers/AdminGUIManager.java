@@ -13,12 +13,13 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.sethomegui.SetHomeGUI;
+import org.sethomegui.Storage.PlayerSummary;
 import org.sethomegui.Utils.Utils;
 
 import java.io.File;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class AdminGUIManager {
 
@@ -26,12 +27,15 @@ public class AdminGUIManager {
     private final Map<UUID, Integer> adminPage = new HashMap<>();
     private final Map<UUID, String> searchFilters = new HashMap<>();
 
-    // Estructuras thread-safe para que Folia maneje la caché sin excepciones de concurrencia
-    private final List<OfflinePlayer> cachedPlayers = new CopyOnWriteArrayList<>();
-    private final Map<UUID, String> cachedNames = new ConcurrentHashMap<>();
-    // Numero de hogares por jugador, precalculado en segundo plano: sin esto, pintar una
-    // pagina del panel lanzaria una consulta a la base de datos por cada cabeza mostrada.
-    private final Map<UUID, Integer> cachedHomeCounts = new ConcurrentHashMap<>();
+    // Instantánea inmutable y ya ordenada. Se reemplaza entera de una vez, así leerla desde
+    // el hilo principal no copia nada ni necesita sincronización, por grande que sea.
+    private volatile List<PlayerSummary> cachedPlayers = Collections.emptyList();
+
+    // Índice por UUID para poder actualizar un solo jugador sin recorrer ni copiar la lista.
+    private final Map<UUID, PlayerSummary> playerIndex = new ConcurrentHashMap<>();
+
+    // Evita que varias creaciones de home simultáneas lancen recargas completas solapadas.
+    private final AtomicBoolean reloadInProgress = new AtomicBoolean(false);
 
     public final NamespacedKey actionKey;
     public final NamespacedKey targetUuidKey;
@@ -45,53 +49,88 @@ public class AdminGUIManager {
     }
 
     /**
-     * Carga de forma asíncrona todos los archivos del directorio de datos a la memoria RAM.
-     * Invócalo en el onEnable() de tu clase principal (SetHomeGUI.java).
+     * Carga asíncronamente todos los datos de los hogares en la memoria RAM.
+     * Recuerda llamarlo en el onEnable() de tu clase principal (SetHomeGUI.java).
      */
     public void loadPlayersCacheAsync() {
+        // Si ya hay una recarga en curso no encolamos otra: con muchos jugadores creando
+        // homes a la vez, esto por sí solo multiplicaba el trabajo por cada evento.
+        if (!reloadInProgress.compareAndSet(false, true)) return;
+
         Bukkit.getAsyncScheduler().runNow(plugin, (task) -> {
             long startTime = System.currentTimeMillis();
+            try {
+                // El backend devuelve uuid + nombre + número de hogares en UNA sola operación.
+                // Antes se construía un OfflinePlayer por jugador y se le pedía getName(), lo que
+                // consultaba la caché de perfiles del servidor y, si fallaba, la API de Mojang por HTTP.
+                List<PlayerSummary> summaries = new ArrayList<>(plugin.getStorageManager().listPlayerSummaries());
 
-            // Preguntamos al backend activo (archivos YAML o MySQL) en lugar de escanear el disco
-            List<OfflinePlayer> tempPlayers = new ArrayList<>();
-            for (UUID pUuid : plugin.getStorageManager().listPlayers()) {
-                OfflinePlayer op = Bukkit.getOfflinePlayer(pUuid);
-                tempPlayers.add(op);
+                // Ordenamos por el nombre ya resuelto. El comparador anterior llamaba a getName()
+                // en cada comparación, es decir O(n log n) resoluciones de perfil en lugar de ninguna.
+                summaries.sort(Comparator.comparing(PlayerSummary::getSearchName));
 
-                String name = op.getName();
-                if (name != null) {
-                    cachedNames.put(pUuid, name.toLowerCase());
+                Map<UUID, PlayerSummary> index = new HashMap<>(Math.max(16, summaries.size() * 2));
+                for (PlayerSummary summary : summaries) {
+                    index.put(summary.getUuid(), summary);
                 }
+
+                playerIndex.clear();
+                playerIndex.putAll(index);
+                cachedPlayers = Collections.unmodifiableList(summaries);
+
+                plugin.getLogger().info("Loaded " + summaries.size() + " admin records into memory cache ("
+                        + (System.currentTimeMillis() - startTime) + "ms).");
+            } finally {
+                reloadInProgress.set(false);
             }
-
-            // Ordenación alfabética inicial en segundo plano
-            tempPlayers.sort(Comparator.comparing(op -> op.getName() != null ? op.getName() : ""));
-
-            cachedPlayers.clear();
-            cachedPlayers.addAll(tempPlayers);
-
-            cachedHomeCounts.clear();
-            cachedHomeCounts.putAll(plugin.getStorageManager().countHomesByPlayer());
-
-            plugin.getLogger().info("Loaded " + cachedPlayers.size() + " admin records into memory cache (" + (System.currentTimeMillis() - startTime) + "ms).");
         });
     }
 
     /**
-     * Registra dinámicamente un jugador en la caché cuando guarda un home por primera vez.
+     * Reconstruye la lista ordenada a partir del índice. Solo se usa en actualizaciones
+     * puntuales de un jugador, nunca en el camino crítico de abrir el menú.
+     */
+    private void rebuildSortedSnapshot() {
+        List<PlayerSummary> sorted = new ArrayList<>(playerIndex.values());
+        sorted.sort(Comparator.comparing(PlayerSummary::getSearchName));
+        cachedPlayers = Collections.unmodifiableList(sorted);
+    }
+
+    /**
+     * Registra dinámicamente un jugador en la caché en caliente (Por ejemplo, al crear su primer home).
      */
     public void registerPlayerInCache(OfflinePlayer player) {
-        // El recuento cambia cada vez que se crea un hogar, asi que lo refrescamos siempre
-        cachedHomeCounts.put(player.getUniqueId(), plugin.getHomeManager().getHomeCount(player.getUniqueId()));
+        UUID uuid = player.getUniqueId();
+        int homeCount = plugin.getHomeManager().getHomeCount(uuid);
 
-        if (!cachedPlayers.contains(player)) {
-            cachedPlayers.add(player);
-            if (player.getName() != null) {
-                cachedNames.put(player.getUniqueId(), player.getName().toLowerCase());
+        PlayerSummary existing = playerIndex.get(uuid);
+        if (existing != null) {
+            // Ya estaba: solo cambia su recuento, la lista ordenada no se toca.
+            playerIndex.put(uuid, existing.withHomeCount(homeCount));
+            refreshSnapshotEntry(uuid);
+            return;
+        }
+
+        // Jugador nuevo en el panel. Su nombre lo tenemos aquí sin coste porque está conectado.
+        playerIndex.put(uuid, new PlayerSummary(uuid, player.getName(), homeCount));
+        Bukkit.getAsyncScheduler().runNow(plugin, (task) -> rebuildSortedSnapshot());
+    }
+
+    /**
+     * Sustituye un único elemento de la instantánea sin reordenar ni recargar nada.
+     */
+    private void refreshSnapshotEntry(UUID uuid) {
+        PlayerSummary updated = playerIndex.get(uuid);
+        if (updated == null) return;
+
+        List<PlayerSummary> current = cachedPlayers;
+        List<PlayerSummary> copy = new ArrayList<>(current);
+        for (int i = 0; i < copy.size(); i++) {
+            if (copy.get(i).getUuid().equals(uuid)) {
+                copy.set(i, updated);
+                cachedPlayers = Collections.unmodifiableList(copy);
+                return;
             }
-            Bukkit.getAsyncScheduler().runNow(plugin, (task) -> {
-                cachedPlayers.sort(Comparator.comparing(op -> op.getName() != null ? op.getName() : ""));
-            });
         }
     }
 
@@ -99,13 +138,20 @@ public class AdminGUIManager {
      * Remueve un jugador de la caché en memoria si ya no tiene hogares guardados.
      */
     public void removePlayerFromCacheIfEmpty(OfflinePlayer player) {
-        int remaining = plugin.getHomeManager().getHomeCount(player.getUniqueId());
+        UUID uuid = player.getUniqueId();
+        int remaining = plugin.getHomeManager().getHomeCount(uuid);
+
         if (remaining <= 0) {
-            cachedPlayers.remove(player);
-            cachedNames.remove(player.getUniqueId());
-            cachedHomeCounts.remove(player.getUniqueId());
-        } else {
-            cachedHomeCounts.put(player.getUniqueId(), remaining);
+            if (playerIndex.remove(uuid) != null) {
+                Bukkit.getAsyncScheduler().runNow(plugin, (task) -> rebuildSortedSnapshot());
+            }
+            return;
+        }
+
+        PlayerSummary existing = playerIndex.get(uuid);
+        if (existing != null) {
+            playerIndex.put(uuid, existing.withHomeCount(remaining));
+            refreshSnapshotEntry(uuid);
         }
     }
 
@@ -119,14 +165,20 @@ public class AdminGUIManager {
         int currentPage = adminPage.getOrDefault(uuid, 1);
         String filter = searchFilters.getOrDefault(uuid, "").toLowerCase();
 
-        // Lectura limpia e instantánea desde la RAM
-        List<OfflinePlayer> filteredPlayers = new ArrayList<>();
-        for (OfflinePlayer op : cachedPlayers) {
-            if (!filter.isEmpty()) {
-                String name = cachedNames.get(op.getUniqueId());
-                if (name == null || !name.contains(filter)) continue;
+        // Leemos la instantánea inmutable. Sin filtro no copiamos nada en absoluto,
+        // por muchos miles de jugadores que haya registrados.
+        List<PlayerSummary> snapshot = cachedPlayers;
+        List<PlayerSummary> filteredPlayers;
+
+        if (filter.isEmpty()) {
+            filteredPlayers = snapshot;
+        } else {
+            filteredPlayers = new ArrayList<>();
+            for (PlayerSummary summary : snapshot) {
+                if (summary.getSearchName().contains(filter)) {
+                    filteredPlayers.add(summary);
+                }
             }
-            filteredPlayers.add(op);
         }
 
         List<Integer> slots = section.getIntList("slots");
@@ -206,32 +258,30 @@ public class AdminGUIManager {
                 int globalIndex = startIndex + i;
                 if (globalIndex >= filteredPlayers.size()) break;
 
-                OfflinePlayer target = filteredPlayers.get(globalIndex);
+                PlayerSummary target = filteredPlayers.get(globalIndex);
                 int headSlot = slots.get(i);
 
-                ItemStack head = Utils.getPlayerHead(target.getUniqueId());
+                // El nombre viene de nuestros datos, así que la cabeza se construye sin
+                // tocar el perfil del jugador ni su archivo en disco.
+                ItemStack head = Utils.getPlayerHead(target.getUuid(), target.getName());
                 ItemMeta meta = head.getItemMeta();
                 if (meta != null) {
                     String pName = target.getName() != null ? target.getName() : Utils.color(unknownNameConfig);
                     meta.setDisplayName(Utils.color(headTemplate.getString("display-name", "").replace("%player_name%", pName)));
 
-                    // Usamos el recuento precalculado; solo consultamos al backend si falta
-                    Integer totalHomes = cachedHomeCounts.get(target.getUniqueId());
-                    if (totalHomes == null) {
-                        totalHomes = plugin.getHomeManager().getHomeCount(target.getUniqueId());
-                        cachedHomeCounts.put(target.getUniqueId(), totalHomes);
-                    }
+                    // El recuento ya viene en la ficha: cero consultas al backend al pintar.
+                    int totalHomes = target.getHomeCount();
 
                     List<String> lore = new ArrayList<>();
                     for (String line : headTemplate.getStringList("lore")) {
                         lore.add(Utils.color(line
-                                .replace("%player_uuid%", target.getUniqueId().toString())
+                                .replace("%player_uuid%", target.getUuid().toString())
                                 .replace("%current_homes%", String.valueOf(totalHomes))));
                     }
                     meta.setLore(lore);
 
                     meta.getPersistentDataContainer().set(actionKey, PersistentDataType.STRING, "open_player");
-                    meta.getPersistentDataContainer().set(targetUuidKey, PersistentDataType.STRING, target.getUniqueId().toString());
+                    meta.getPersistentDataContainer().set(targetUuidKey, PersistentDataType.STRING, target.getUuid().toString());
 
                     head.setItemMeta(meta);
                 }

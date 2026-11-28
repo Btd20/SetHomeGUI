@@ -28,13 +28,18 @@ public class PlayerDataListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
         UUID uuid = event.getPlayer().getUniqueId();
+        String currentName = event.getPlayer().getName();
 
-        if (!plugin.getStorageManager().isExternalBackend()) {
-            // Con archivos locales la lectura es inmediata y no hace falta precargar nada.
-            return;
-        }
+        Bukkit.getAsyncScheduler().runNow(plugin, (task) -> {
+            if (plugin.getStorageManager().isExternalBackend()) {
+                plugin.getStorageManager().preload(uuid);
+            }
 
-        Bukkit.getAsyncScheduler().runNow(plugin, (task) -> plugin.getStorageManager().preload(uuid));
+            // Mantenemos al día el nombre guardado. Es lo que permite al panel de
+            // administración listar miles de jugadores sin resolver ni un solo perfil,
+            // y además recupera a los jugadores anteriores a esta versión.
+            plugin.getStorageManager().updatePlayerNameIfChanged(uuid, currentName);
+        });
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
