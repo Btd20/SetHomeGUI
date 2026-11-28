@@ -94,7 +94,7 @@ public class StorageManager {
             // Nunca dejamos el plugin inservible por un fallo de base de datos:
             // avisamos con claridad y seguimos funcionando con archivos locales.
             plugin.getLogger().severe("No se pudo conectar con MySQL: " + e.getMessage());
-            plugin.getLogger().severe("SetHomeGUI+ seguira funcionando con archivos YAML locales. Revisa storage.mysql en config.yml.");
+            plugin.getLogger().severe("SetHomeGUI seguira funcionando con archivos YAML locales. Revisa storage.mysql en config.yml.");
             mysql.shutdown();
             this.provider = yamlFallback;
             return false;
